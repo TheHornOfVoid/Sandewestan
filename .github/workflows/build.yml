@@ -1,12 +1,17 @@
 name: build
 on: [push, workflow_dispatch]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Java 21
         uses: actions/setup-java@v4
@@ -19,20 +24,37 @@ jobs:
         with:
           gradle-version: 9.2.1
 
-      - name: Unzip project
+      - name: Pick newest zip and unzip
         run: |
+          ZIP=""
+          BEST=0
+          for f in *.zip; do
+            t=$(git log -1 --format=%ct -- "$f")
+            echo "Found zip: $f (time $t)"
+            if [ "$t" -gt "$BEST" ]; then BEST=$t; ZIP="$f"; fi
+          done
+          echo "USING ZIP: $ZIP"
           mkdir work
-          unzip -q sandevistan-mod.zip -d work
+          unzip -q "$ZIP" -d work
           DIR=$(dirname "$(find work -name build.gradle | head -1)")
           echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
+          VER=$(grep '^mod_version' "$DIR/gradle.properties" | cut -d= -f2 | tr -d ' \r')
+          echo "MOD_VERSION=$VER" >> "$GITHUB_ENV"
+          echo "MOD VERSION: $VER"
 
       - name: Build
         run: |
           cd "$PROJECT_DIR"
-          gradle build --no-daemon
+          for i in 1 2 3 4; do
+            gradle build --no-daemon && exit 0
+            echo "Попытка $i не удалась, жду 60 секунд"
+            sleep 60
+          done
+          exit 1
 
-      - name: Upload jar
-        uses: actions/upload-artifact@v4
+      - name: Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: sandevistan-jar
-          path: work/**/build/libs/*.jar
+          tag_name: v${{ env.MOD_VERSION }}-build-${{ github.run_number }}
+          name: Sandevistan ${{ env.MOD_VERSION }} (build ${{ github.run_number }})
+          files: work/**/build/libs/*[0-9].jar
